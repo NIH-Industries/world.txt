@@ -602,10 +602,12 @@ function lost() {
 function showBars(bars, lights) {
   const el = $('#bars');
   const span = (className, textContent) => Object.assign(document.createElement('span'), { className, textContent });
-  // Two with the same label (on different boards) say where they are.
-  const shared = (xs) => new Set(xs.map((x) => x.label).filter((label, i, all) => all.indexOf(label) !== i));
+  // Two that are the same thing (on different boards) say where they are. A bar is known by its name when it
+  // has one, so bars that only share a label, like two slices both at "deleted 0", don't.
+  const key = (x) => x.name || x.label;
+  const shared = (xs) => new Set(xs.map(key).filter((k, i, all) => all.indexOf(k) !== i));
   const sharedLights = shared(lights), sharedBars = shared(bars);
-  const named = (x, set) => (set.has(x.label) && x.place ? `${x.label} · ${x.place}` : x.label);
+  const named = (x, set) => (set.has(key(x)) && x.place ? `${x.label} · ${x.place}` : x.label);
   const lightRows = lights.map((l) => {
     // A note's links show as their words, clickable; the hover has the words too.
     const words = (l.note || '').replace(/\[([^\[\]\n]{1,100})\]\((https:\/\/[^\s<>"')]+)\)/g, '$1');

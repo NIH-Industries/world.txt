@@ -196,6 +196,17 @@ pub struct Bar {
 }
 
 impl Bar {
+    /// Which bar it is: its name, or its label when that's its name. Two bars with the same key
+    /// (on different boards) say where they are; bars that only share a label, like two slices
+    /// both at "deleted 0", are different bars and don't.
+    pub fn key(&self) -> &str {
+        if self.name.is_empty() {
+            &self.label
+        } else {
+            &self.name
+        }
+    }
+
     /// How far along, 0 to 100.
     pub fn percent(&self) -> u64 {
         (self.done.min(self.total) * 100) / self.total.max(1)
@@ -543,6 +554,25 @@ mod tests {
         ]);
         let text: String = line.0.iter().map(|s| s.t.as_str()).collect();
         assert_eq!(text, "🎶 Poppy · Sam 9/10 · you 8/10");
+    }
+
+    #[test]
+    fn bars_are_told_apart_by_name_not_label() {
+        let bar = |label: &str, name: &str| super::Bar {
+            label: label.into(),
+            done: 0,
+            total: 10,
+            place: "Supplier Ops".into(),
+            name: name.into(),
+        };
+        let bars = [
+            bar("deleted 0", "2017-01-08..2017-01-10"),
+            bar("deleted 0", "2017-01-11..2017-01-13"),
+            bar("Pizza", ""),
+            bar("Pizza", ""),
+        ];
+        let shared = super::shared_labels(bars.iter().map(super::Bar::key));
+        assert_eq!(shared, ["Pizza"].into_iter().collect());
     }
 
     #[test]
