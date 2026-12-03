@@ -11,6 +11,8 @@ backup per machine or a job per slice, where nobody's there to type
 `progress` for each. Posting `clear` to a bar takes it away, `clear Builds`
 clears them all, and a bar nothing has posted to for a day goes by itself.
 Up to 20 at a time.
+Hovering a bar in the browser says which bar it is, even when the tool sends
+a label of its own (`37/100 deleted 30`), which is what shows beside it.
 
 ### Put links on things
 Links are things you put on a gathering table now, like finds in a case:

@@ -470,6 +470,7 @@ impl Game {
                         done,
                         total: 100,
                         place: self.world.place_title(at.x, at.y),
+                        name: String::new(),
                     }
                 })
             })

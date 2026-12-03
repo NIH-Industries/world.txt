@@ -49,11 +49,16 @@ pub struct Progress {
 
 impl Progress {
     fn bar(&self, place: String) -> Bar {
+        let (label, name) = match &self.label {
+            Some(label) if *label != self.name => (label.clone(), self.name.clone()),
+            _ => (self.name.clone(), String::new()),
+        };
         Bar {
-            label: self.label.clone().unwrap_or_else(|| self.name.clone()),
+            label,
             done: self.done,
             total: self.total,
             place,
+            name,
         }
     }
 }
@@ -441,12 +446,37 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_with_a_label_still_says_its_name() {
+        let progress = |label: Option<&str>| Progress {
+            board: 1,
+            name: "2017-01-08..2017-01-10".into(),
+            done: 37,
+            total: 100,
+            label: label.map(str::to_string),
+            pending: false,
+            sent: None,
+        };
+        let labelled = progress(Some("deleted 30")).bar("The Frog Pond".into());
+        assert_eq!(
+            (labelled.label.as_str(), labelled.name.as_str()),
+            ("deleted 30", "2017-01-08..2017-01-10")
+        );
+        let unlabelled = progress(None).bar(String::new());
+        assert_eq!(
+            (unlabelled.label.as_str(), unlabelled.name.as_str()),
+            ("2017-01-08..2017-01-10", ""),
+            "the name is the label, so it isn't said twice"
+        );
+    }
+
+    #[test]
     fn bars_say_how_far() {
         let b = |done, total| Bar {
             label: "x".into(),
             done,
             total,
             place: String::new(),
+            name: String::new(),
         };
         assert_eq!(b(37, 100).amount(), "37%");
         assert_eq!(b(3, 10).amount(), "3/10");

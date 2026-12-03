@@ -618,7 +618,7 @@ function showBars(bars, lights) {
   el.replaceChildren(...lightRows, ...bars.map((b) => {
     const pct = Math.round(100 * Math.min(b.done, b.total) / Math.max(b.total, 1));
     const amount = b.total === 100 ? `${b.done}%` : `${b.done}/${b.total}`;
-    const row = Object.assign(document.createElement('div'), { className: 'bar' + (pct >= 100 ? ' full' : ''), title: `${b.label}${b.place ? ' (at ' + b.place + ')' : ''}: ${b.done} of ${b.total} (${pct}%)` });
+    const row = Object.assign(document.createElement('div'), { className: 'bar' + (pct >= 100 ? ' full' : ''), title: `${b.name ? b.name + ': ' : ''}${b.label}${b.place ? ' (at ' + b.place + ')' : ''}: ${b.done} of ${b.total} (${pct}%)` });
     const track = Object.assign(document.createElement('div'), { className: 'track' });
     const fill = Object.assign(document.createElement('div'), { className: 'fill' });
     fill.style.width = pct + '%';

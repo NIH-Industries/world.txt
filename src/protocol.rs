@@ -189,6 +189,10 @@ pub struct Bar {
     /// Where its board is, to tell apart two bars with the same label.
     #[serde(default)]
     pub place: String,
+    /// Its hook's name (or, for a `bars` hook, the bar's), when the label the tool sent replaces
+    /// it: a hover can show which bar it is. Empty when the label is the name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 
 impl Bar {
