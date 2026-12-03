@@ -57,7 +57,7 @@ the next section).
 | `read`, `post` | Anyone at a board, including the Island Journal. Posting makes you follow the board. |
 | `follow` / `unfollow` | Anyone, for themselves. `unfollow 2` works from anywhere. |
 | `add Poppy, Sam to board` | Anyone who follows the board, its maker, or a keeper. Not on the Island Journal. Whoever's added can `unfollow` straight away. |
-| `hook`, `progress`, `status`, `unhook`, `clear` | The board's maker, or a keeper. Never on the Island Journal. The village noticeboard was made by "the island", so only keepers can put hooks on it. |
+| `hook`, `progress`, `bars`, `status`, `unhook`, `clear` | The board's maker, or a keeper. Never on the Island Journal. The village noticeboard was made by "the island", so only keepers can put hooks on it. |
 | `hooks` (see a board's hooks) | Anyone at the board. The secret addresses are shown once, to whoever made the hook, and never again. |
 | Post through a hook | Anyone holding its secret address. Treat it like a password. |
 
@@ -186,6 +186,8 @@ says otherwise.
 | Notes from one hook | One every 2 seconds. Faster gets a 429. |
 | A hook's note | 280 characters; longer ends in "…" |
 | A progress bar's label | 32 characters |
+| A bar's name, after a `bars` hook's address | The same as a hook's name |
+| Bars one `bars` hook has at a time | 20. Another gets a 429 until one's cleared or goes quiet. |
 | A status light's note | 280 characters |
 
 ### Your connection
@@ -269,6 +271,7 @@ else sees it in their own time.
 | Progress bars and status lights | Saved and sent out at most once a second; the latest always gets through |
 | A status light saying it went up or down | At most once a minute. If it flips in between, only where it ended up is said. |
 | Seeing a board's bars and lights | If you follow it, or are within 3 steps of it |
+| A bar a `bars` hook made, left quiet | Goes once nothing has posted to it for a day (checked every minute) |
 
 ### People and places
 

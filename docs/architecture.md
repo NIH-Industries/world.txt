@@ -36,7 +36,8 @@ incoming connection is peeked at:
   binary with `include_str!`, so there's nothing else to deploy), the world's
   public signing key at `/.well-known/world.txt` (for visiting, below), or a
   hook: an outside tool posting to `/hook/<secret>` to leave a note, fill a
-  progress bar or flip a status light on a noticeboard.
+  progress bar or flip a status light on a noticeboard (or to
+  `/hook/<secret>/<bar>`, for a hook that makes bars as it goes).
 
 ## The one task that owns the world
 

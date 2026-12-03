@@ -125,6 +125,15 @@ chat that belongs to that spot:
   `clear`) takes the bar away until it next says something, and `unhook
   Pizza` stops it for good.
   `curl -d '3 of 10 photos' https://world.example.com/hook/<secret>`
+- **Bars made as you go:** `bars Builds` at a board gives one address that
+  makes progress bars of its own, for a tool that starts things nobody's
+  there to name (a backup per machine, a job per slice). Put a bar's name
+  after the address and post how far along it is, the same as above: the
+  first post makes the bar, and the rest move it along. Posting `clear` to a
+  bar takes it away, `clear Builds` at the board clears them all, and a bar
+  nothing has posted to for a day goes by itself. It can have up to 20 at
+  a time (one more gets a 429), and posting without a bar's name gets a 400.
+  `curl -d 1234/4012 https://world.example.com/hook/<secret>/June`
 - **Status lights:** `status Surf` at a board gives a hook that's sent `up` or
   `down` (`ok`, `passed`, `failed`, `broken` and friends work too), with any
   words after it kept as a note: `down flat as a millpond`, or with a link,

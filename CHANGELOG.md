@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Bars made as you go
+`bars Builds` at a noticeboard gives one secret address that makes progress
+bars by itself: post `37/100` to it with a bar's name on the end
+(`…/hook/<secret>/Monday`) and the first post makes a bar called Monday,
+the rest move it along. It's for tools that start things of their own, a
+backup per machine or a job per slice, where nobody's there to type
+`progress` for each. Posting `clear` to a bar takes it away, `clear Builds`
+clears them all, and a bar nothing has posted to for a day goes by itself.
+Up to 20 at a time.
+
 ### Put links on things
 Links are things you put on a gathering table now, like finds in a case:
 `put [the call](https://…) on the table` adds one, `take the call off the

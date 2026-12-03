@@ -167,6 +167,8 @@ pub enum Event {
     /// Something an outside tool posted to a board's hook.
     Hook {
         secret: String,
+        /// The bar it's about, for a hook that makes bars (`/hook/<secret>/<bar>`).
+        bar: Option<String>,
         text: String,
         reply: tokio::sync::oneshot::Sender<HookReply>,
     },
@@ -188,6 +190,55 @@ pub enum HookReply {
     NotProgress,
     /// A status hook got something that isn't up or down.
     NotStatus,
+    /// A hook that makes bars was posted to without saying which bar.
+    NeedsBar,
+    /// A hook that makes bars already has as many as it may.
+    TooManyBars,
+}
+
+/// `/hook/<secret>` or `/hook/<secret>/<bar name>`: the secret, and the bar's
+/// name if there is one (percent-encoding and `+` for spaces undone).
+fn hook_target(path: &str) -> (String, Option<String>) {
+    let path = path
+        .trim_start_matches("/hook/")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    let (secret, bar) = match path.split_once('/') {
+        Some((s, b)) => (s, Some(b)),
+        None => (path, None),
+    };
+    let bar = bar
+        .map(|b| percent_decode(b.trim_end_matches('/')))
+        .filter(|b| !b.trim().is_empty());
+    (secret.to_string(), bar)
+}
+
+fn percent_decode(s: &str) -> String {
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let pair = (bytes[i] == b'%' && i + 2 < bytes.len())
+            .then(|| Some(hex(bytes[i + 1])? * 16 + hex(bytes[i + 2])?))
+            .flatten();
+        match (bytes[i], pair) {
+            (_, Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (b'+', None) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (b, None) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub async fn run(
@@ -721,12 +772,7 @@ async fn serve_page(
         ),
         Ok(Ok(req)) => match (req.method.as_str(), req.path.as_str(), info) {
             ("POST", p, _) if p.starts_with("/hook/") => {
-                let secret = p
-                    .trim_start_matches("/hook/")
-                    .split(['?', '#'])
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
+                let (secret, bar) = hook_target(p);
                 match hook_text(&req.body) {
                     None => text(
                         "400 Bad Request",
@@ -736,6 +782,7 @@ async fn serve_page(
                         let (reply, answer) = tokio::sync::oneshot::channel();
                         events.send(Event::Hook {
                             secret,
+                            bar,
                             text: t,
                             reply,
                         })?;
@@ -749,6 +796,14 @@ async fn serve_page(
                             Ok(HookReply::NotStatus) => text(
                                 "400 Bad Request",
                                 "send up or down (or ok, failed, passed…), with any words after it, or clear",
+                            ),
+                            Ok(HookReply::NeedsBar) => text(
+                                "400 Bad Request",
+                                "this one makes bars: post to its address with the bar's name after it, like /hook/<secret>/Pizza",
+                            ),
+                            Ok(HookReply::TooManyBars) => text(
+                                "429 Too Many Requests",
+                                "that's plenty of bars for one hook: clear some first",
                             ),
                             Ok(HookReply::TooFast) => text(
                                 "429 Too Many Requests",
@@ -1162,6 +1217,30 @@ mod tests {
         );
         assert!(!pace.take(later));
         assert!(pace.warn(), "running out again is said again");
+    }
+
+    #[test]
+    fn a_hook_address_can_name_a_bar() {
+        assert_eq!(hook_target("/hook/abc"), ("abc".into(), None));
+        assert_eq!(hook_target("/hook/abc?x=1"), ("abc".into(), None));
+        assert_eq!(hook_target("/hook/abc/"), ("abc".into(), None));
+        assert_eq!(
+            hook_target("/hook/abc/2016-06"),
+            ("abc".into(), Some("2016-06".into()))
+        );
+        assert_eq!(
+            hook_target("/hook/abc/Copying%20photos/"),
+            ("abc".into(), Some("Copying photos".into()))
+        );
+        assert_eq!(
+            hook_target("/hook/abc/Copying+photos?x=1"),
+            ("abc".into(), Some("Copying photos".into()))
+        );
+        assert_eq!(
+            hook_target("/hook/abc/100%25%2"),
+            ("abc".into(), Some("100%%2".into())),
+            "a stray % is left as it is"
+        );
     }
 
     #[tokio::test]

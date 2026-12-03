@@ -195,6 +195,8 @@ struct Game {
     hook_last: HashMap<i64, std::time::Instant>,
     /// Progress bars showing on boards, by hook.
     bars: std::collections::BTreeMap<i64, progress::Progress>,
+    /// When bars that "bars" hooks made were last checked for going quiet.
+    bars_swept: std::time::Instant,
     /// Up-or-down lights showing on boards, by hook.
     lights: std::collections::BTreeMap<i64, lights::Status>,
     /// Buildings, by thing.
@@ -252,6 +254,7 @@ pub async fn run(
         cooking: HashMap::new(),
         hook_last: HashMap::new(),
         bars: std::collections::BTreeMap::new(),
+        bars_swept: std::time::Instant::now(),
         lights: std::collections::BTreeMap::new(),
         builds: std::collections::BTreeMap::new(),
         meeting_links: HashMap::new(),
@@ -346,10 +349,11 @@ impl Game {
             Event::Shutdown => self.shutdown(),
             Event::Hook {
                 secret,
+                bar,
                 text,
                 reply,
             } => {
-                let _ = reply.send(self.hook_post(&secret, &text));
+                let _ = reply.send(self.hook_post(&secret, bar.as_deref(), &text));
             }
             Event::Queue { id, thing, songs } => self.queue_songs(id, thing, songs),
             Event::TrackDone { id, thing, key } => self.track_done(id, thing, &key),
@@ -1127,6 +1131,7 @@ impl Game {
             "archive" => return self.cmd_archive(id),
             "hook" => return self.cmd_hook(id, rest, "notes"),
             "progress" => return self.cmd_hook(id, rest, "progress"),
+            "bars" => return self.cmd_hook(id, rest, "bars"),
             "status" => return self.cmd_hook(id, rest, "status"),
             "clear" => return self.cmd_clear_bar(id, rest),
             "unhook" => return self.cmd_unhook(id, rest),
@@ -4329,6 +4334,10 @@ const HELP: &[HelpTopic] = &[
             (
                 "progress Pizza / clear Pizza",
                 "a secret address a gadget posts 37/100 to: a progress bar in the side panel of everyone following or nearby",
+            ),
+            (
+                "bars Builds / clear Builds",
+                "one address that makes as many bars as it likes: post 37/100 to it with the bar's name after it",
             ),
             (
                 "status Surf / clear Surf",

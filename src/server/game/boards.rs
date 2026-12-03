@@ -7,6 +7,7 @@
 //! every Monday, with old pages kept in its archive.
 
 use super::Game;
+use super::progress::MAX_BARS;
 use crate::protocol::{BoardMode, Col, Line, Note, ToClient, Week};
 use crate::server::nature::Species;
 use crate::server::world::Trigger;
@@ -463,6 +464,7 @@ impl Game {
 
     /// `hook Doorbell`: a secret address outside tools can post notes to.
     /// `progress Pizza`: one they post "37/100" to, for a progress bar.
+    /// `bars Builds`: one that makes a bar for each name posted after it.
     pub(super) fn cmd_hook(&mut self, id: u64, name: &str, kind: &str) -> anyhow::Result<()> {
         let Some(board) = self.hookable_board(id) else {
             return Ok(());
@@ -471,6 +473,7 @@ impl Game {
         if name.is_empty() {
             let eg = match kind {
                 "progress" => "'progress Pizza' or 'progress Laundry'",
+                "bars" => "'bars Builds' or 'bars Backups'",
                 "status" => "'status Surf' or 'status Bakery'",
                 _ => "'hook Doorbell' or 'hook Kettle'",
             };
@@ -485,7 +488,7 @@ impl Game {
             .db
             .hooks(board)?
             .iter()
-            .any(|h| h.name.eq_ignore_ascii_case(&name))
+            .any(|h| h.parent.is_none() && h.name.eq_ignore_ascii_case(&name))
         {
             self.say1(id, Line::plain(format!("This board already has a hook called {name}. For a fresh address: unhook {name}, then try again.")));
             return Ok(());
@@ -524,6 +527,29 @@ impl Game {
                 Line::col(
                     Col::Dim,
                     "   It's only shown this once, and anyone with it can post here: keep it like a password. (clear hides the light; unhook stops it)",
+                ),
+            ]
+        } else if kind == "bars" {
+            vec![
+                Line::new().b(
+                    Col::Yellow,
+                    format!("📊 {name} can make progress bars here now. Its secret address:"),
+                ),
+                Line::new().t("   ").b(Col::Yellow, address.clone()),
+                Line::col(
+                    Col::Dim,
+                    "   Put a bar's name after it and POST how far along it is: the first post makes the bar, the rest move it along. For example:",
+                ),
+                Line::col(Col::Dim, format!("   curl -d 37/100 {address}/Monday")),
+                Line::col(
+                    Col::Dim,
+                    format!(
+                        "   Up to {MAX_BARS} bars at a time. Post 'clear' to one when it's done (clear {name} here clears them all); one left quiet for a day goes by itself."
+                    ),
+                ),
+                Line::col(
+                    Col::Dim,
+                    "   It's only shown this once, and anyone with it can post here: keep it like a password. (unhook to stop it)",
                 ),
             ]
         } else if kind == "progress" {
@@ -579,6 +605,9 @@ impl Game {
         } else if let Some(hook) = self.world.db.remove_hook(board, &name)? {
             self.drop_bar(hook);
             self.drop_light(hook);
+            for bar in self.world.db.remove_bar_hooks(hook)? {
+                self.drop_bar(bar);
+            }
             self.say1(
                 id,
                 Line::col(Col::Yellow, format!("🔕 {name} can't post here any more.")),
@@ -602,23 +631,33 @@ impl Game {
             self.say1(id, Line::plain("Stand at a noticeboard to see its hooks."));
             return Ok(());
         };
-        let hooks = self.world.db.hooks(board)?;
+        let all = self.world.db.hooks(board)?;
+        let (made, hooks): (Vec<_>, Vec<_>) = all.into_iter().partition(|h| h.parent.is_some());
         let mut lines = vec![Line::new().b(Col::Magenta, "🔔 Hooks on this board")];
         if hooks.is_empty() {
-            lines.push(Line::col(Col::Dim, "  None yet. Its maker or a keeper can add one: hook Doorbell (notes), progress Pizza (a progress bar) or status Surf (up or down)"));
+            lines.push(Line::col(Col::Dim, "  None yet. Its maker or a keeper can add one: hook Doorbell (notes), progress Pizza (a progress bar), bars Builds (as many bars as it likes) or status Surf (up or down)"));
         }
         for h in hooks {
             let last = h.last_at.map_or("hasn't posted yet".to_string(), |t| {
                 format!("last posted {}", when(t))
             });
             let icon = match h.kind.as_str() {
-                "progress" => "📊 ",
+                "progress" | "bars" => "📊 ",
                 "status" => "🚦 ",
                 _ => "🔔 ",
             };
+            let bars = if h.kind == "bars" {
+                match made.iter().filter(|b| b.parent == Some(h.id)).count() {
+                    0 => " · makes bars, none yet".to_string(),
+                    1 => " · makes bars, 1 so far".to_string(),
+                    n => format!(" · makes bars, {n} so far"),
+                }
+            } else {
+                String::new()
+            };
             lines.push(Line::new().t("  ").t(icon).b(Col::Yellow, h.name).c(
                 Col::Dim,
-                format!("  made by {} · {last}", self.world.nick(&h.by)),
+                format!("  made by {} · {last}{bars}", self.world.nick(&h.by)),
             ));
         }
         self.send(id, lines);
@@ -626,7 +665,12 @@ impl Game {
     }
 
     /// An outside tool posting through its hook's secret address.
-    pub(super) fn hook_post(&mut self, secret: &str, text: &str) -> crate::server::HookReply {
+    pub(super) fn hook_post(
+        &mut self,
+        secret: &str,
+        bar: Option<&str>,
+        text: &str,
+    ) -> crate::server::HookReply {
         use crate::server::HookReply;
         let Some(h) = self
             .world
@@ -635,13 +679,19 @@ impl Game {
         else {
             return HookReply::Unknown;
         };
-        let (hook, board, name) = (h.id, h.board, h.name);
+        let (hook, board, name) = (h.id, h.board, h.name.clone());
         // A board that's been unmade keeps its hooks, quietly, in case of undo.
         let Some((x, y)) = self.board_place(board) else {
             return HookReply::Unknown;
         };
         // Progress only moves a bar along in memory; saving it and sending
         // it out happens at most once a second (see progress.rs).
+        match (h.kind.as_str(), bar) {
+            ("bars", None) => return HookReply::NeedsBar,
+            ("bars", Some(bar)) => return self.bar_post(&h, bar, text),
+            (_, Some(_)) => return HookReply::Unknown,
+            _ => {}
+        }
         match h.kind.as_str() {
             "progress" => return self.progress_post(hook, board, name, text),
             "status" => return self.status_post(hook, board, name, text),
@@ -1016,7 +1066,7 @@ fn join(names: &[String]) -> String {
 /// The least time between one hook's posts.
 const HOOK_GAP: std::time::Duration = std::time::Duration::from_secs(2);
 
-fn clean_hook_name(raw: &str) -> String {
+pub(super) fn clean_hook_name(raw: &str) -> String {
     let n: String = raw
         .chars()
         .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))

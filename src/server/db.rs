@@ -95,10 +95,12 @@ pub struct Hook {
     pub id: i64,
     pub board: i64,
     pub name: String,
-    /// "notes" or "progress".
+    /// "notes", "progress", "status", or "bars" (one that makes progress bars).
     pub kind: String,
     pub by: String,
     pub last_at: Option<i64>,
+    /// A bar made by a "bars" hook belongs to it, and has no address of its own.
+    pub parent: Option<i64>,
 }
 
 fn hook_row(r: &rusqlite::Row) -> rusqlite::Result<Hook> {
@@ -109,6 +111,7 @@ fn hook_row(r: &rusqlite::Row) -> rusqlite::Result<Hook> {
         kind: r.get(3)?,
         by: r.get(4)?,
         last_at: r.get(5)?,
+        parent: r.get(6)?,
     })
 }
 
@@ -372,6 +375,8 @@ impl Db {
         let _ = conn.execute("ALTER TABLE hooks ADD COLUMN label TEXT", []);
         // Status hooks: up (1) or down (0), with `label` as what it last said.
         let _ = conn.execute("ALTER TABLE hooks ADD COLUMN up INTEGER", []);
+        // Bars made through a "bars" hook: the hook that made them.
+        let _ = conn.execute("ALTER TABLE hooks ADD COLUMN parent INTEGER", []);
         // The island since you were last here: what people did out in the
         // open (kept a month), and when each person was last on the island.
         conn.execute_batch(
@@ -1774,18 +1779,19 @@ impl Db {
     /// A board's hooks.
     pub fn hooks(&self, board: i64) -> anyhow::Result<Vec<Hook>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, board, name, kind, by, last_at FROM hooks WHERE board = ?1 ORDER BY id",
+            "SELECT id, board, name, kind, by, last_at, parent FROM hooks WHERE board = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map([board], hook_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Removes a board's hook by name: its id, if there was one.
+    /// Removes a board's hook by name: its id, if there was one. Bars a
+    /// "bars" hook made aren't hooks anyone named, so they're never matched.
     pub fn remove_hook(&self, board: i64, name: &str) -> anyhow::Result<Option<i64>> {
         let id = self
             .conn
             .query_row(
-                "SELECT id FROM hooks WHERE board = ?1 AND name = ?2 COLLATE NOCASE",
+                "SELECT id FROM hooks WHERE board = ?1 AND name = ?2 COLLATE NOCASE AND parent IS NULL",
                 params![board, name],
                 |r| r.get(0),
             )
@@ -1796,11 +1802,61 @@ impl Db {
         Ok(id)
     }
 
+    /// A bar a "bars" hook made, starting as just posted.
+    pub fn add_bar_hook(
+        &self,
+        parent: &Hook,
+        name: &str,
+        secret_hash: &str,
+        at: i64,
+    ) -> anyhow::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO hooks (board, name, kind, secret_hash, by, at, last_at, parent) VALUES (?1, ?2, 'progress', ?3, ?4, ?5, ?5, ?6)",
+            params![parent.board, name, secret_hash, parent.by, at, parent.id],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The bars a "bars" hook has made.
+    pub fn bar_hooks(&self, parent: i64) -> anyhow::Result<Vec<Hook>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, board, name, kind, by, last_at, parent FROM hooks WHERE parent = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([parent], hook_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Removes the bars a "bars" hook made: their ids.
+    pub fn remove_bar_hooks(&self, parent: i64) -> anyhow::Result<Vec<i64>> {
+        let ids: Vec<i64> = self.bar_hooks(parent)?.iter().map(|h| h.id).collect();
+        self.conn
+            .execute("DELETE FROM hooks WHERE parent = ?1", [parent])?;
+        Ok(ids)
+    }
+
+    /// Removes one bar, if a "bars" hook made it (a named hook stays).
+    pub fn remove_bar_hook(&self, id: i64) -> anyhow::Result<()> {
+        self.conn.execute(
+            "DELETE FROM hooks WHERE id = ?1 AND parent IS NOT NULL",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Bars made by "bars" hooks that nothing has posted to since `before`.
+    pub fn stale_bar_hooks(&self, before: i64) -> anyhow::Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM hooks WHERE parent IS NOT NULL AND COALESCE(last_at, at) < ?1",
+        )?;
+        let rows = stmt.query_map([before], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The hook a secret belongs to.
     pub fn hook_by_secret(&self, secret_hash: &str) -> Option<Hook> {
         self.conn
             .query_row(
-                "SELECT id, board, name, kind, by, last_at FROM hooks WHERE secret_hash = ?1",
+                "SELECT id, board, name, kind, by, last_at, parent FROM hooks WHERE secret_hash = ?1",
                 [secret_hash],
                 hook_row,
             )
@@ -2011,6 +2067,59 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bars_hook_makes_bars_of_its_own() {
+        let db = Db::open(":memory:").unwrap();
+        db.add_hook(7, "Archiving", "bars", "secret", "mark", 100)
+            .unwrap();
+        let maker = db.hook_by_secret("secret").unwrap();
+        assert_eq!((maker.kind.as_str(), maker.parent), ("bars", None));
+
+        let june = db.add_bar_hook(&maker, "2016-06", "june", 200).unwrap();
+        db.add_bar_hook(&maker, "2016-07", "july", 300).unwrap();
+        let bars = db.bar_hooks(maker.id).unwrap();
+        assert_eq!(
+            bars.iter()
+                .map(|h| (
+                    h.name.as_str(),
+                    h.kind.as_str(),
+                    h.board,
+                    h.by.as_str(),
+                    h.parent
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("2016-06", "progress", 7, "mark", Some(maker.id)),
+                ("2016-07", "progress", 7, "mark", Some(maker.id)),
+            ]
+        );
+
+        assert_eq!(
+            db.stale_bar_hooks(250).unwrap(),
+            vec![june],
+            "idle since it was made"
+        );
+        db.touch_hook(june, 400).unwrap();
+        assert!(db.stale_bar_hooks(350).unwrap().len() == 1, "only July now");
+
+        assert_eq!(
+            db.remove_hook(7, "2016-06").unwrap(),
+            None,
+            "a bar isn't a named hook"
+        );
+        db.remove_bar_hook(maker.id).unwrap();
+        assert!(
+            db.hook_by_secret("secret").is_some(),
+            "nor is a named hook a bar"
+        );
+        db.remove_bar_hook(june).unwrap();
+        assert_eq!(db.bar_hooks(maker.id).unwrap().len(), 1);
+
+        assert_eq!(db.remove_bar_hooks(maker.id).unwrap().len(), 1);
+        assert!(db.bar_hooks(maker.id).unwrap().is_empty());
+        assert_eq!(db.remove_hook(7, "archiving").unwrap(), Some(maker.id));
+    }
 
     #[test]
     fn happenings_are_kept_a_month_and_come_back_newest_first() {

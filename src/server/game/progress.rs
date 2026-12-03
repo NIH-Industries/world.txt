@@ -4,6 +4,14 @@
 //! their side panel. Nothing is said in anyone's log: it just quietly moves
 //! along. `clear Pizza` (or the tool posting "clear") takes it away until
 //! the next number comes.
+//!
+//! `bars Builds` gives one address that makes bars as it goes: posting
+//! "37/100" to `<address>/Monday` makes a bar called Monday the first time
+//! and moves it along after that, so a tool that starts things of its own
+//! (a nightly backup per machine, a job per slice) needs nobody to type a
+//! command for each. Each bar is a hook of its own underneath, belonging to
+//! the one that made it, with no address of its own; a bar nothing has
+//! posted to for a day goes by itself.
 
 use super::Game;
 use crate::protocol::{Bar, Col, Line};
@@ -19,6 +27,12 @@ const MAX_LABEL: usize = 32;
 /// goes out when the time comes. Posts are never turned away, so the last
 /// one (100/100) can't be lost to a limit.
 const SETTLE: Duration = Duration::from_secs(1);
+/// How many bars one `bars` hook may have at a time.
+pub(super) const MAX_BARS: usize = 20;
+/// A bar a `bars` hook made goes once nothing has posted to it for this long.
+const BAR_IDLE_SECS: i64 = 24 * 60 * 60;
+/// How often to look for bars that have gone quiet.
+const SWEEP: Duration = Duration::from_secs(60);
 
 /// A bar that's showing: which board it's on, and where it's up to.
 pub struct Progress {
@@ -201,6 +215,69 @@ impl Game {
         HookReply::Progressed
     }
 
+    /// A `bars` hook posting to one of its bars by name: the first post makes it.
+    pub(super) fn bar_post(
+        &mut self,
+        maker: &crate::server::db::Hook,
+        bar: &str,
+        text: &str,
+    ) -> HookReply {
+        let name = super::boards::clean_hook_name(bar);
+        if name.is_empty() {
+            return HookReply::NeedsBar;
+        }
+        let Some(post) = parse(text) else {
+            return HookReply::NotProgress;
+        };
+        let made = self.world.db.bar_hooks(maker.id).unwrap_or_default();
+        let existing = made.iter().find(|h| h.name.eq_ignore_ascii_case(&name));
+        let _ = self.world.db.touch_hook(maker.id, super::boards::now());
+        match (post, existing) {
+            (Post::Clear, None) => HookReply::Progressed,
+            (Post::Clear, Some(h)) => {
+                let id = h.id;
+                self.drop_bar(id);
+                let _ = self.world.db.remove_bar_hook(id);
+                HookReply::Progressed
+            }
+            (Post::At { .. }, Some(h)) => {
+                let (id, name) = (h.id, h.name.clone());
+                self.progress_post(id, maker.board, name, text)
+            }
+            (Post::At { .. }, None) if made.len() >= MAX_BARS => HookReply::TooManyBars,
+            (Post::At { .. }, None) => {
+                let made = crate::server::accounts::new_secret().and_then(|secret| {
+                    self.world.db.add_bar_hook(
+                        maker,
+                        &name,
+                        &crate::server::names::hash(&secret),
+                        super::boards::now(),
+                    )
+                });
+                match made {
+                    Ok(id) => self.progress_post(id, maker.board, name, text),
+                    Err(e) => {
+                        eprintln!("making a bar: {e}");
+                        HookReply::Unknown
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bars `bars` hooks made that nothing has posted to for a day go.
+    fn sweep_quiet_bars(&mut self) {
+        if self.bars_swept.elapsed() < SWEEP {
+            return;
+        }
+        self.bars_swept = Instant::now();
+        let before = super::boards::now() - BAR_IDLE_SECS;
+        for id in self.world.db.stale_bar_hooks(before).unwrap_or_default() {
+            self.drop_bar(id);
+            let _ = self.world.db.remove_bar_hook(id);
+        }
+    }
+
     /// Save a bar and freshen the side panels showing it, if it's changed
     /// and it's been long enough since last time.
     fn flush_bar(&mut self, hook: i64) {
@@ -223,6 +300,7 @@ impl Game {
 
     /// Every stride: send out bars that changed while they were settling.
     pub(super) fn bars_tick(&mut self) {
+        self.sweep_quiet_bars();
         let due: Vec<i64> = self
             .bars
             .iter()
@@ -248,6 +326,26 @@ impl Game {
             return Ok(());
         };
         let name = name.trim();
+        if !name.is_empty()
+            && let Some(maker) = self
+                .world
+                .db
+                .hooks(board)?
+                .into_iter()
+                .find(|h| h.kind == "bars" && h.name.eq_ignore_ascii_case(name))
+        {
+            let gone = self.world.db.remove_bar_hooks(maker.id)?;
+            for id in &gone {
+                self.drop_bar(*id);
+            }
+            let said = match gone.len() {
+                0 => format!("📊 {} has no bars showing.", maker.name),
+                1 => format!("📊 {}'s bar is cleared.", maker.name),
+                n => format!("📊 {}'s {n} bars are cleared.", maker.name),
+            };
+            self.say1(id, Line::col(Col::Yellow, said));
+            return Ok(());
+        }
         let mut mine: Vec<(i64, String, bool)> = self
             .bars
             .iter()
@@ -305,6 +403,8 @@ impl Game {
         } else {
             self.world.db.set_progress(hook, None)?;
             self.drop_bar(hook);
+            // one a `bars` hook made goes for good: its next post makes it again
+            self.world.db.remove_bar_hook(hook)?;
             self.say1(id, Line::col(Col::Yellow, format!("📊 {name}'s bar is cleared. It comes back when it next says how far along it is.")));
         }
         Ok(())
